@@ -1,6 +1,6 @@
 # Changelog
 
-## Sin publicar
+## 0.13.0 — 2026-12-02
 
 Sale de la misma lectura de la casa de origen que 0.12.0: lo que quedó sin explicar.
 

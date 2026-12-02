@@ -158,6 +158,24 @@ las :17, el ciclo de su nube) sin Repair, como debe ser. Tres defectos, arreglad
 síntomas y hay que revisar el cooldown y la señal; si no, la curación se sostiene. En la
 ventana de 7 días que guarda Velador, el Hue Bridge no registró ninguna ola.
 
+
+## v0.13 — lo que 0.12.0 todavía no explicaba (17-nov-2026)
+
+Misma lectura de la casa de origen: tres cosas que el diagnostics mostraba y el código no
+justificaba. Arreglados en 0.13.0, cada uno con su prueba que falla contra 0.12.0:
+
+- [x] Un entry en `SETUP_RETRY` (el camino normal tras un reload con la nube caída) perdía
+  su memoria: la escalera volvía al intento 1 y nunca llegaba a incurable.
+- [x] Un incurable que quedaba bajo `min_entities` no se cerraba nunca (el de 108 intentos
+  que no salía en ningún sensor). Ahora se cierra a los 30 min sin contarlo como curación.
+  La causa es inferida: el registry de la casa no se pudo ver.
+- [x] La WAN que vuelve ya no le regala un reload a los incurables; esperan su probe diario.
+  Los zombies a media escalera sí siguen recibiendo su reload al volver la WAN.
+
+**Siguiente evidencia por leer:** la misma de v0.12, ahora con la memoria completa:
+`curaciones_registradas` contra `con_recaida_24h`, y si el incurable de 108 intentos
+desaparece de los Repairs tras actualizar.
+
 ---
 
 ## Ideas en evaluación (sin ola asignada)
