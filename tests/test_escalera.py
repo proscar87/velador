@@ -497,3 +497,28 @@ async def test_la_wan_que_vuelve_si_libera_el_backoff_de_un_zombie(
     assert caso["reloads"] == [10, 20], caso["reloads"]
 
     await bajar(hass, freezer, caso["entry"])
+
+
+async def test_recargas_por_canario_no_cuentan_como_olas(
+    hass: HomeAssistant, vigilar, freezer
+) -> None:
+    """Al descargar el entry, HA deja las entidades sanas como restauradas."""
+    caso = await vigilar(CANARIO)
+    registry = er.async_get(hass)
+
+    def recargar():
+        for entity_id in caso["ids"][1:]:
+            registry.entities[entity_id].write_unavailable_state(hass)
+            hass.states.async_set(entity_id, "on")
+
+    caso["tras_reload"] = recargar
+    hass.states.async_set(caso["ids"][0], "unavailable")
+    await hass.async_block_till_done()
+    await avanzar(hass, freezer, 180)
+    entry_id = caso["otro"].entry_id
+    try:
+        assert len(caso["reloads"]) == 3
+        assert not caso["entry"].runtime_data._waves.get(entry_id)
+        assert ir.async_get(hass).async_get_issue(DOMAIN, f"waves_{entry_id}") is None
+    finally:
+        await bajar(hass, freezer, caso["entry"])

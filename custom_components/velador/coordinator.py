@@ -277,7 +277,10 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
                 return
             # Antes del debounce: una ola se mide por CUÁNTAS entidades caen,
             # y el debounce se traga todas menos la primera.
-            self._note_unavailable(new_state.entity_id)
+            # Al descargar una entidad registrada, HA escribe unavailable
+            # con restored=True. También ocurre en las recargas manuales.
+            if not new_state.attributes.get("restored"):
+                self._note_unavailable(new_state.entity_id)
             if self._event_refresh_pending:
                 return
             self._event_refresh_pending = True
