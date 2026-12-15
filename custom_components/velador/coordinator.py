@@ -101,6 +101,7 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_RESTART_PENDING = f"{DOMAIN}_restart_pending"
 
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.state"
@@ -224,7 +225,6 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         self._auto_stale_active: set[str] = set()
         # v0.7 — foto del último estado sano conocido, para el diff post-arranque
         self._snapshot: dict = {}
-        self._diff_done = False
         # v0.8 — olas sub-umbral: historial persistido por entry, más el conteo
         # en vivo de caídas simultáneas que todavía no son una ola confirmada.
         self._waves: dict[str, list[datetime]] = {}
@@ -566,11 +566,13 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
 
         seen_entry_ids: set[str] = set()
         sanos: dict[str, str] = {}
+        ignorados: set[str] = set()
         new_zombies: list[tuple[ConfigEntry, WatchState, dict]] = []
         heal_queue: list[tuple[ConfigEntry, WatchState, dict]] = []
 
         for config_entry in self.hass.config_entries.async_entries():
             if config_entry.domain in excluded:
+                ignorados.add(config_entry.entry_id)
                 continue
             setup_error = config_entry.state is ConfigEntryState.SETUP_ERROR
             if config_entry.state is not ConfigEntryState.LOADED and not setup_error:
@@ -626,6 +628,8 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
                             dead_examples.append(reg_entry.entity_id)
 
                 if total < min_entities:
+                    if 0 < len(ents) < min_entities:
+                        ignorados.add(config_entry.entry_id)
                     self._cerrar_si_ya_no_es_vigilable(config_entry, watch, total)
                     continue
             data.watched += 1
@@ -734,7 +738,7 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
                     ir.async_delete_issue(self.hass, DOMAIN, f"{prefijo}_{entry_id}")
 
         await self._scan_canaries(data, wan_down)
-        self._diff_post_arranque(sanos)
+        self._diff_post_arranque(sanos, ignorados)
         self._tomar_snapshot(sanos)
         await self._scan_stale(data, wan_down)
         # Esperar a que cada señal pueda declarar o cerrar su incidente en
@@ -1148,7 +1152,7 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
             "entries": sanos,
         }
 
-    def _diff_post_arranque(self, sanos: dict[str, str]) -> None:
+    def _diff_post_arranque(self, sanos: dict[str, str], ignorados: set[str]) -> None:
         """Compara contra la última foto sana: qué se cayó y no volvió tras el restart.
 
         Es el hueco que dejaba el resto de la vigilancia: si una integración
@@ -1156,24 +1160,32 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         reinicio. Aquí sí, y si además cambió la versión de HA, se marca como
         posible breaking change del update.
         """
-        if self._diff_done:
+        # El arranque pertenece a HA y sobrevive a recargas por opciones.
+        # Un conjunto vacío indica que ya se comparó y no queda nada pendiente.
+        if _RESTART_PENDING in self.hass.data:
+            pendientes = self.hass.data[_RESTART_PENDING]
+            if pendientes:
+                pendientes.difference_update(sanos, ignorados)
+                if not pendientes:
+                    ir.async_delete_issue(self.hass, DOMAIN, "restart_diff")
             return
-        self._diff_done = True
         previo = self._snapshot or {}
         antes = previo.get("entries") or {}
-        if not antes:
+        pendientes = set(antes).difference(sanos, ignorados)
+        self.hass.data[_RESTART_PENDING] = pendientes
+        if not pendientes:
             return
 
         perdidas = []
         for entry_id, titulo in antes.items():
+            if entry_id not in pendientes:
+                continue
             config_entry = self.hass.config_entries.async_get_entry(entry_id)
             if config_entry is None:
                 perdidas.append((titulo, "ya no existe"))
-            elif entry_id not in sanos:
+            else:
                 estado = "no cargó" if config_entry.state is not ConfigEntryState.LOADED else "sin entidades vivas"
                 perdidas.append((config_entry.title or titulo, estado))
-        if not perdidas:
-            return
 
         ha_antes = previo.get("ha_version") or "?"
         ha_ahora = HA_VERSION
