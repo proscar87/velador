@@ -212,6 +212,7 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         self._iot_class: dict[str, str] = {}
         self._storm_pending: set[str] = set()
         self._wan_was_down = False
+        self._wan_missing = False
         self._started = dt_util.utcnow()
         self._healed_total = 0
         self._store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
@@ -521,7 +522,16 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         if not wan:
             return False
         state = self.hass.states.get(wan)
-        return state is None or state.state in ("off", "unavailable", "unknown", "not_home")
+        if state is None:
+            if not self._wan_missing:
+                _LOGGER.warning(
+                    "La entidad WAN %s no existe. Se mantiene la vigilancia de la nube",
+                    wan,
+                )
+                self._wan_missing = True
+            return False
+        self._wan_missing = False
+        return state.state in ("off", "unavailable", "unknown", "not_home")
 
     async def _is_cloud(self, domain: str) -> bool:
         if domain not in self._iot_class:

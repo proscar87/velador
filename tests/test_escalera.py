@@ -555,3 +555,29 @@ async def test_canario_incurable_visible_y_curable(
         assert len(caso["reloads"]) == 4
     finally:
         await bajar(hass, freezer, caso["entry"])
+
+
+async def test_wan_ausente_no_congela_la_nube(
+    hass: HomeAssistant, vigilar, freezer, caplog
+) -> None:
+    """Una WAN en off pausa el juicio. Si se borra, hay que avisar y seguir."""
+    hass.states.async_set(WAN, "off")
+    caso = await vigilar({"wan_entity": WAN})
+    coordinator = caso["entry"].runtime_data
+    coordinator._iot_class[caso["otro"].domain] = "cloud_polling"
+    for entity_id in caso["ids"]:
+        hass.states.async_set(entity_id, "unavailable")
+    await hass.async_block_till_done()
+    try:
+        await avanzar(hass, freezer, 15)
+        assert not caso["reloads"]
+        assert not coordinator.data.zombies
+
+        hass.states.async_remove(WAN)
+        await avanzar(hass, freezer, 20)
+        assert len(caso["reloads"]) == 1
+        assert coordinator.data.zombies[0]["entry_id"] == caso["otro"].entry_id
+        avisos = [m for m in caplog.messages if WAN in m and "no existe" in m]
+        assert len(avisos) == 1
+    finally:
+        await bajar(hass, freezer, caso["entry"])

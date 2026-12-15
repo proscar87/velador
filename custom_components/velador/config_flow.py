@@ -130,8 +130,8 @@ class VeladorOptionsFlow(OptionsFlow):
                 ): vol.All(vol.Coerce(int), vol.Range(min=5, max=240)),
                 vol.Optional(
                     CONF_WAN_ENTITY,
-                    description={"suggested_value": opts.get(CONF_WAN_ENTITY, "")},
-                ): str,
+                    description={"suggested_value": opts.get(CONF_WAN_ENTITY) or None},
+                ): selector.EntitySelector(),
                 vol.Optional(
                     CONF_AUTO_STALE,
                     default=opts.get(CONF_AUTO_STALE, DEFAULT_AUTO_STALE),

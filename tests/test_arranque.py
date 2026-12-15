@@ -9,6 +9,7 @@ from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import selector
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
@@ -167,3 +168,9 @@ async def test_diff_se_cierra_al_volver(
         hass.states.async_set(entity_id, "on")
     await coordinator.async_refresh()
     assert issues.async_get_issue(DOMAIN, "restart_diff") is None
+
+
+async def test_wan_usa_selector_de_entidad(hass: HomeAssistant, velador) -> None:
+    resultado = await hass.config_entries.options.async_init(velador.entry_id)
+    campos = resultado["data_schema"].schema
+    assert isinstance(campos["wan_entity"], selector.EntitySelector)
