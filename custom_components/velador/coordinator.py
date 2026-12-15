@@ -101,6 +101,7 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_RESTART_PENDING = f"{DOMAIN}_restart_pending"
 
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.state"
@@ -209,7 +210,9 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         self._watch: dict[str, WatchState] = {}
         self._stale_active: set[str] = set()
         self._iot_class: dict[str, str] = {}
+        self._storm_pending: set[str] = set()
         self._wan_was_down = False
+        self._wan_missing = False
         self._started = dt_util.utcnow()
         self._healed_total = 0
         self._store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
@@ -223,7 +226,6 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         self._auto_stale_active: set[str] = set()
         # v0.7 — foto del último estado sano conocido, para el diff post-arranque
         self._snapshot: dict = {}
-        self._diff_done = False
         # v0.8 — olas sub-umbral: historial persistido por entry, más el conteo
         # en vivo de caídas simultáneas que todavía no son una ola confirmada.
         self._waves: dict[str, list[datetime]] = {}
@@ -276,7 +278,10 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
                 return
             # Antes del debounce: una ola se mide por CUÁNTAS entidades caen,
             # y el debounce se traga todas menos la primera.
-            self._note_unavailable(new_state.entity_id)
+            # Al descargar una entidad registrada, HA escribe unavailable
+            # con restored=True. También ocurre en las recargas manuales.
+            if not new_state.attributes.get("restored"):
+                self._note_unavailable(new_state.entity_id)
             if self._event_refresh_pending:
                 return
             self._event_refresh_pending = True
@@ -517,7 +522,16 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         if not wan:
             return False
         state = self.hass.states.get(wan)
-        return state is None or state.state in ("off", "unavailable", "unknown", "not_home")
+        if state is None:
+            if not self._wan_missing:
+                _LOGGER.warning(
+                    "La entidad WAN %s no existe. Se mantiene la vigilancia de la nube",
+                    wan,
+                )
+                self._wan_missing = True
+            return False
+        self._wan_missing = False
+        return state.state in ("off", "unavailable", "unknown", "not_home")
 
     async def _is_cloud(self, domain: str) -> bool:
         if domain not in self._iot_class:
@@ -562,11 +576,13 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
 
         seen_entry_ids: set[str] = set()
         sanos: dict[str, str] = {}
+        ignorados: set[str] = set()
         new_zombies: list[tuple[ConfigEntry, WatchState, dict]] = []
         heal_queue: list[tuple[ConfigEntry, WatchState, dict]] = []
 
         for config_entry in self.hass.config_entries.async_entries():
             if config_entry.domain in excluded:
+                ignorados.add(config_entry.entry_id)
                 continue
             setup_error = config_entry.state is ConfigEntryState.SETUP_ERROR
             if config_entry.state is not ConfigEntryState.LOADED and not setup_error:
@@ -622,6 +638,8 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
                             dead_examples.append(reg_entry.entity_id)
 
                 if total < min_entities:
+                    if 0 < len(ents) < min_entities:
+                        ignorados.add(config_entry.entry_id)
                     self._cerrar_si_ya_no_es_vigilable(config_entry, watch, total)
                     continue
             data.watched += 1
@@ -709,7 +727,12 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
 
         if heal_queue:
             if storm:
-                self.hass.async_create_task(self._heal_sequential(heal_queue))
+                queue = [
+                    item for item in heal_queue
+                    if item[0].entry_id not in self._storm_pending
+                ]
+                self._storm_pending.update(entry.entry_id for entry, _, _ in queue)
+                self.hass.async_create_task(self._heal_sequential(queue))
             else:
                 for heal_entry, heal_watch, heal_info in heal_queue:
                     await self._maybe_heal(heal_entry, heal_watch, heal_info)
@@ -725,9 +748,26 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
                     ir.async_delete_issue(self.hass, DOMAIN, f"{prefijo}_{entry_id}")
 
         await self._scan_canaries(data, wan_down)
-        self._diff_post_arranque(sanos)
+        self._diff_post_arranque(sanos, ignorados)
         self._tomar_snapshot(sanos)
         await self._scan_stale(data, wan_down)
+        # Esperar a que cada señal pueda declarar o cerrar su incidente en
+        # este mismo escaneo. El ratio puede estar sano o ya haberlo listado.
+        listed = {info["entry_id"] for info in data.zombies + data.incurables}
+        for entry_id, watch in self._watch.items():
+            if (
+                watch.incurable
+                and watch.senal not in (None, "ratio")
+                and entry_id not in listed
+                and (owner := self.hass.config_entries.async_get_entry(entry_id))
+            ):
+                data.incurables.append({
+                    "entry_id": entry_id,
+                    "domain": owner.domain,
+                    "title": owner.title,
+                    "senal": watch.senal,
+                    "reload_attempts": watch.reload_attempts,
+                })
         await self._scan_auto_stale(data)
         await self._scan_device_zombies(data)
         self._scan_waves(data)
@@ -880,10 +920,16 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
     ) -> None:
         """Reloads espaciados: 10 reloads simultáneos contra un router recién
         booteado producen exactamente el segundo strike falso."""
-        for index, (config_entry, watch, info) in enumerate(queue):
-            if index:
-                await asyncio.sleep(STORM_RELOAD_SPACING_SECONDS)
-            await self._maybe_heal(config_entry, watch, info)
+        pending = {entry.entry_id for entry, _, _ in queue}
+        try:
+            for index, (config_entry, watch, info) in enumerate(queue):
+                if index:
+                    await asyncio.sleep(STORM_RELOAD_SPACING_SECONDS)
+                pending.remove(config_entry.entry_id)
+                self._storm_pending.remove(config_entry.entry_id)
+                await self._maybe_heal(config_entry, watch, info)
+        finally:
+            self._storm_pending.difference_update(pending)
 
     async def _heal_owner(
         self, entry_id: str | None, data: VeladorData, wan_down: bool, info: dict
@@ -1116,7 +1162,7 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
             "entries": sanos,
         }
 
-    def _diff_post_arranque(self, sanos: dict[str, str]) -> None:
+    def _diff_post_arranque(self, sanos: dict[str, str], ignorados: set[str]) -> None:
         """Compara contra la última foto sana: qué se cayó y no volvió tras el restart.
 
         Es el hueco que dejaba el resto de la vigilancia: si una integración
@@ -1124,24 +1170,32 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         reinicio. Aquí sí, y si además cambió la versión de HA, se marca como
         posible breaking change del update.
         """
-        if self._diff_done:
+        # El arranque pertenece a HA y sobrevive a recargas por opciones.
+        # Un conjunto vacío indica que ya se comparó y no queda nada pendiente.
+        if _RESTART_PENDING in self.hass.data:
+            pendientes = self.hass.data[_RESTART_PENDING]
+            if pendientes:
+                pendientes.difference_update(sanos, ignorados)
+                if not pendientes:
+                    ir.async_delete_issue(self.hass, DOMAIN, "restart_diff")
             return
-        self._diff_done = True
         previo = self._snapshot or {}
         antes = previo.get("entries") or {}
-        if not antes:
+        pendientes = set(antes).difference(sanos, ignorados)
+        self.hass.data[_RESTART_PENDING] = pendientes
+        if not pendientes:
             return
 
         perdidas = []
         for entry_id, titulo in antes.items():
+            if entry_id not in pendientes:
+                continue
             config_entry = self.hass.config_entries.async_get_entry(entry_id)
             if config_entry is None:
                 perdidas.append((titulo, "ya no existe"))
-            elif entry_id not in sanos:
+            else:
                 estado = "no cargó" if config_entry.state is not ConfigEntryState.LOADED else "sin entidades vivas"
                 perdidas.append((config_entry.title or titulo, estado))
-        if not perdidas:
-            return
 
         ha_antes = previo.get("ha_version") or "?"
         ha_ahora = HA_VERSION
@@ -1640,6 +1694,9 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         watch: WatchState,
         info: dict,
     ) -> None:
+        # Ni otro escaneo ni un canario deben adelantar el turno de la cola.
+        if config_entry.entry_id in self._storm_pending:
+            return
         if self._reauth_pending(config_entry.entry_id):
             if not watch.needs_reauth:
                 watch.needs_reauth = True
@@ -1705,6 +1762,9 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
                     watch.reload_attempts,
                     INCURABLE_RETRY_HOURS,
                 )
+                if watch.senal != "ratio":
+                    dead, total = self._count_dead(config_entry)
+                    info.update(dead=dead, total=total, reload_attempts=watch.reload_attempts)
                 self.hass.bus.async_fire(EVENT_INCURABLE, info)
                 ir.async_create_issue(
                     self.hass,

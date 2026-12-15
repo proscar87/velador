@@ -8,9 +8,12 @@ import pytest
 from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import selector
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-from custom_components.velador.const import DOMAIN
+from custom_components.velador.const import DOMAIN, EVENT_RESTART_DIFF
 
 
 async def test_carga_y_expone_sus_entidades(hass: HomeAssistant, velador) -> None:
@@ -120,3 +123,54 @@ async def test_curar_es_solo_para_administradores(
         context=Context(user_id=hass_read_only_user.id),
     )
     assert "watched" in auditoria
+
+
+@pytest.mark.parametrize("cambio", [{"exclude_domains": "hub_prueba"}, {"min_entities": 5}])
+async def test_cambiar_opciones_no_es_reiniciar(
+    hass: HomeAssistant, velador, integracion, freezer, cambio
+) -> None:
+    """La foto guardada antes de cambiar opciones pertenece al mismo arranque."""
+    otro, _ = await integracion(n=4)
+    anterior = velador.runtime_data
+    freezer.tick(timedelta(hours=1))
+    await anterior.async_refresh()
+    assert otro.entry_id in anterior._snapshot["entries"]
+    freezer.tick(timedelta(seconds=30))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    eventos = []
+    hass.bus.async_listen(EVENT_RESTART_DIFF, lambda ev: eventos.append(ev.data))
+    hass.config_entries.async_update_entry(velador, options={**velador.options, **cambio})
+    await hass.async_block_till_done()
+    assert velador.runtime_data is not anterior
+    assert otro.entry_id in velador.runtime_data._snapshot["entries"]
+    assert not eventos
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "restart_diff") is None
+
+
+@pytest.mark.parametrize("opciones", [{"grace_minutes": 15}])
+async def test_diff_se_cierra_al_volver(
+    hass: HomeAssistant, velador, integracion, freezer
+) -> None:
+    """Si faltaba al arrancar, el aviso dura hasta que vuelve."""
+    otro, ids = await integracion(n=5)
+    coordinator = velador.runtime_data
+    coordinator._snapshot = {"entries": {otro.entry_id: otro.title}}
+    for entity_id in ids:
+        hass.states.async_set(entity_id, "unavailable")
+    freezer.tick(timedelta(minutes=16))
+    await coordinator.async_refresh()
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, "restart_diff") is not None
+
+    for entity_id in ids:
+        hass.states.async_set(entity_id, "on")
+    await coordinator.async_refresh()
+    assert issues.async_get_issue(DOMAIN, "restart_diff") is None
+
+
+async def test_wan_usa_selector_de_entidad(hass: HomeAssistant, velador) -> None:
+    resultado = await hass.config_entries.options.async_init(velador.entry_id)
+    campos = resultado["data_schema"].schema
+    assert isinstance(campos["wan_entity"], selector.EntitySelector)

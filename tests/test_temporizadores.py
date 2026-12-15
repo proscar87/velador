@@ -9,9 +9,14 @@ guardia real es el arnés; los asserts solo dicen qué se rompió.
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.velador import coordinator as modulo
 from custom_components.velador.const import DOMAIN
 
 
@@ -61,3 +66,36 @@ async def test_recargar_no_deja_al_coordinator_viejo_escribiendo(
 
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+async def test_escaneo_respeta_la_cola_de_tormenta(
+    hass: HomeAssistant, velador, integracion, monkeypatch
+) -> None:
+    """Un refresco durante la primera espera no debe adelantar los demás reloads."""
+    coordinator = velador.runtime_data
+    esperando = asyncio.Event()
+    continuar = asyncio.Event()
+
+    async def esperar(segundos):
+        esperando.set()
+        await continuar.wait()
+
+    monkeypatch.setattr(modulo, "asyncio", SimpleNamespace(sleep=esperar))
+    reloads = AsyncMock(return_value=True)
+    monkeypatch.setattr(hass.config_entries, "async_reload", reloads)
+    for i in range(6):
+        _, ids = await integracion(dominio=f"hub_{i}", n=5)
+        for entity_id in ids:
+            hass.states.async_set(entity_id, "unavailable")
+
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    try:
+        await asyncio.wait_for(esperando.wait(), timeout=2)
+        assert reloads.call_count == 1
+        await coordinator.async_refresh()
+        assert reloads.call_count == 1
+    finally:
+        continuar.set()
+        await hass.async_block_till_done()
+    assert reloads.await_count == 6
