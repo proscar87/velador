@@ -522,3 +522,36 @@ async def test_recargas_por_canario_no_cuentan_como_olas(
         assert ir.async_get(hass).async_get_issue(DOMAIN, f"waves_{entry_id}") is None
     finally:
         await bajar(hass, freezer, caso["entry"])
+
+
+async def test_canario_incurable_visible_y_curable(
+    hass: HomeAssistant, vigilar, freezer
+) -> None:
+    """Con 9 de 10 vivas el canario sigue contando para el panel y heal."""
+    caso = await vigilar(CANARIO)
+    canario = caso["ids"][0]
+    eventos = []
+    hass.bus.async_listen(EVENT_INCURABLE, lambda ev: eventos.append(ev.data))
+    hass.states.async_set(canario, "unavailable")
+    await hass.async_block_till_done()
+    try:
+        await avanzar(hass, freezer, 240)
+        assert len(eventos) == 1
+        sensor = hass.states.get("sensor.velador_zombies")
+        assert sensor.state == "1"
+        assert hass.states.is_state("binary_sensor.velador_problem", "on")
+        (info,) = sensor.attributes["incurables"]
+        assert info["entry_id"] == caso["otro"].entry_id
+        assert info["senal"] == f"canario:{canario}"
+        assert info["reload_attempts"] == eventos[0]["reload_attempts"] == 3
+        assert eventos[0]["dead"] == 1
+        assert eventos[0]["total"] == 10
+
+        respuesta = await hass.services.async_call(
+            DOMAIN, "heal", {}, blocking=True, return_response=True
+        )
+        await hass.async_block_till_done()
+        assert respuesta == {"healed": ["Hub"]}
+        assert len(caso["reloads"]) == 4
+    finally:
+        await bajar(hass, freezer, caso["entry"])

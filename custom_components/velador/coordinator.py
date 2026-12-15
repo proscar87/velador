@@ -737,6 +737,23 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         self._diff_post_arranque(sanos)
         self._tomar_snapshot(sanos)
         await self._scan_stale(data, wan_down)
+        # Esperar a que cada señal pueda declarar o cerrar su incidente en
+        # este mismo escaneo. El ratio puede estar sano o ya haberlo listado.
+        listed = {info["entry_id"] for info in data.zombies + data.incurables}
+        for entry_id, watch in self._watch.items():
+            if (
+                watch.incurable
+                and watch.senal not in (None, "ratio")
+                and entry_id not in listed
+                and (owner := self.hass.config_entries.async_get_entry(entry_id))
+            ):
+                data.incurables.append({
+                    "entry_id": entry_id,
+                    "domain": owner.domain,
+                    "title": owner.title,
+                    "senal": watch.senal,
+                    "reload_attempts": watch.reload_attempts,
+                })
         await self._scan_auto_stale(data)
         await self._scan_device_zombies(data)
         self._scan_waves(data)
@@ -1723,6 +1740,9 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
                     watch.reload_attempts,
                     INCURABLE_RETRY_HOURS,
                 )
+                if watch.senal != "ratio":
+                    dead, total = self._count_dead(config_entry)
+                    info.update(dead=dead, total=total, reload_attempts=watch.reload_attempts)
                 self.hass.bus.async_fire(EVENT_INCURABLE, info)
                 ir.async_create_issue(
                     self.hass,
