@@ -209,6 +209,7 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         self._watch: dict[str, WatchState] = {}
         self._stale_active: set[str] = set()
         self._iot_class: dict[str, str] = {}
+        self._storm_pending: set[str] = set()
         self._wan_was_down = False
         self._started = dt_util.utcnow()
         self._healed_total = 0
@@ -709,7 +710,12 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
 
         if heal_queue:
             if storm:
-                self.hass.async_create_task(self._heal_sequential(heal_queue))
+                queue = [
+                    item for item in heal_queue
+                    if item[0].entry_id not in self._storm_pending
+                ]
+                self._storm_pending.update(entry.entry_id for entry, _, _ in queue)
+                self.hass.async_create_task(self._heal_sequential(queue))
             else:
                 for heal_entry, heal_watch, heal_info in heal_queue:
                     await self._maybe_heal(heal_entry, heal_watch, heal_info)
@@ -880,10 +886,16 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
     ) -> None:
         """Reloads espaciados: 10 reloads simultáneos contra un router recién
         booteado producen exactamente el segundo strike falso."""
-        for index, (config_entry, watch, info) in enumerate(queue):
-            if index:
-                await asyncio.sleep(STORM_RELOAD_SPACING_SECONDS)
-            await self._maybe_heal(config_entry, watch, info)
+        pending = {entry.entry_id for entry, _, _ in queue}
+        try:
+            for index, (config_entry, watch, info) in enumerate(queue):
+                if index:
+                    await asyncio.sleep(STORM_RELOAD_SPACING_SECONDS)
+                pending.remove(config_entry.entry_id)
+                self._storm_pending.remove(config_entry.entry_id)
+                await self._maybe_heal(config_entry, watch, info)
+        finally:
+            self._storm_pending.difference_update(pending)
 
     async def _heal_owner(
         self, entry_id: str | None, data: VeladorData, wan_down: bool, info: dict
@@ -1640,6 +1652,9 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         watch: WatchState,
         info: dict,
     ) -> None:
+        # Ni otro escaneo ni un canario deben adelantar el turno de la cola.
+        if config_entry.entry_id in self._storm_pending:
+            return
         if self._reauth_pending(config_entry.entry_id):
             if not watch.needs_reauth:
                 watch.needs_reauth = True
