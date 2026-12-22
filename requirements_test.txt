@@ -2,3 +2,9 @@
 # cada release de este paquete trae una versión concreta de HA, y lo que se
 # quiere probar es contra la que corre la gente.
 pytest-homeassistant-custom-component==0.13.373
+# habluetooth no lo fija nadie en esta cadena (home-assistant-bluetooth pide
+# >=4.0), así que pip baja la última. La 10.0.0 (20-12-2026) quitó
+# habluetooth.util.recover_adapter, que el fixture mock_bluetooth_adapters de
+# este paquete parchea, y todas las pruebas truenan al arrancar. Se fija en la
+# que exige la integración bluetooth de esa versión de HA (su manifest.json).
+habluetooth==7.1.2
