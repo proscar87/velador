@@ -901,6 +901,13 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
             return
         if wan_down and await self._is_cloud(config_entry.domain):
             return
+        # La señal volvió a caer: si fue dentro de las 24 h de su última cura,
+        # es una recaída igual que la del ratio. Sin esto, las curas por canario
+        # o congelado contaban en `curaciones_registradas` y nunca en
+        # `con_recaida_24h`. Solo anota la primera, así que repetirlo en cada
+        # escaneo no cambia nada.
+        if (watch := self._watch.get(entry_id)) is not None:
+            self._registrar_recaida(watch, dt_util.utcnow())
         if not self._opt(CONF_AUTO_HEAL, DEFAULT_AUTO_HEAL):
             return
         watch = self._watch.setdefault(entry_id, WatchState())
