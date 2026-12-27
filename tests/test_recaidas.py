@@ -18,6 +18,7 @@ from datetime import timedelta
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -123,3 +124,137 @@ async def test_recaida_de_una_cura_por_canario_o_congelado(
     await hass.async_block_till_done()
     await hass.config_entries.async_unload(velador.entry_id)
     await hass.async_block_till_done()
+
+
+async def _montar(hass: HomeAssistant, integracion, monkeypatch, opciones):
+    """Velador vigilando una integración de 10 entidades cuyo reload no hace nada.
+
+    `opciones` recibe los entity_id y devuelve las opciones de Velador. El
+    reload falso deja los estados como están: la entidad que sigue
+    `unavailable` conserva su `last_changed`. Un reload de verdad que la pase
+    por otro estado (`unknown`, por ejemplo) se lo movería, y entonces sí
+    contaría como caída posterior a la cura; eso no se prueba aquí.
+    """
+    otro, ids = await integracion(n=10)
+    real_reload = hass.config_entries.async_reload
+    reloads: list[str] = []
+
+    async def _reload(entry_id: str) -> bool:
+        if entry_id == otro.entry_id:
+            reloads.append(entry_id)
+            return True
+        return await real_reload(entry_id)
+
+    monkeypatch.setattr(hass.config_entries, "async_reload", _reload)
+    velador = MockConfigEntry(
+        domain=DOMAIN, title="Velador", options={"grace_minutes": 0, **opciones(ids)}
+    )
+    velador.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(velador.entry_id)
+    await hass.async_block_till_done()
+    return velador, otro, ids, reloads
+
+
+async def _desmontar(hass: HomeAssistant, velador) -> None:
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
+    await hass.async_block_till_done()
+    await hass.config_entries.async_unload(velador.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_un_canario_hermano_que_nunca_volvio_no_es_recaida(
+    hass: HomeAssistant, integracion, monkeypatch, freezer
+) -> None:
+    """Dos canarios del mismo entry: A muere y vuelve, B muere y no vuelve.
+
+    La cura la anota A al volver. B ya estaba muerto cuando se anotó, así que
+    seguir muerto no es volver a caer: no hay recaída que contar.
+    """
+    velador, otro, ids, reloads = await _montar(
+        hass,
+        integracion,
+        monkeypatch,
+        lambda ids: {"canary_entities": [ids[0], ids[1]], "canary_minutes": 5},
+    )
+    coordinator = velador.runtime_data
+
+    hass.states.async_set(ids[0], "unavailable")
+    hass.states.async_set(ids[1], "unavailable")
+    await _avanzar(hass, freezer, 90)
+    assert reloads, "el canario debió pedir un reload"
+    hass.states.async_set(ids[0], "on")
+    await _avanzar(hass, freezer, 30)
+
+    watch = coordinator._watch[otro.entry_id]
+    assert len(watch.heal_log) == 1, watch.heal_log
+    assert watch.heal_log[0]["senal"] == f"canario:{ids[0]}"
+    assert watch.heal_log[0]["recaida_min"] is None, watch.heal_log
+    assert coordinator.audit_snapshot()["curaciones"]["con_recaida_24h"] == 0
+
+    await _desmontar(hass, velador)
+
+
+async def test_cura_por_ratio_con_un_canario_que_no_volvio_no_es_recaida(
+    hass: HomeAssistant, integracion, monkeypatch, freezer
+) -> None:
+    """Muere el entry entero, vuelven 9 de 10 y el ratio da la cura.
+
+    El canario que no volvió ya estaba muerto antes de la cura: la escalera
+    lo sigue atendiendo, pero eso no convierte la cura en una recaída.
+    """
+    velador, otro, ids, reloads = await _montar(
+        hass,
+        integracion,
+        monkeypatch,
+        # 30 min de canario: el ratio declara y cura antes de que el canario
+        # pida nada, y el canario cae sobre una cura ya anotada.
+        lambda ids: {"canary_entities": [ids[0]], "canary_minutes": 30},
+    )
+    coordinator = velador.runtime_data
+
+    for entity_id in ids:
+        hass.states.async_set(entity_id, "unavailable")
+    await _avanzar(hass, freezer, 15)
+    for entity_id in ids[1:]:
+        hass.states.async_set(entity_id, "on")
+    await _avanzar(hass, freezer, 60)
+    assert reloads, "el canario que no volvió debió pedir un reload"
+
+    watch = coordinator._watch[otro.entry_id]
+    assert watch.heal_log, "el ratio sano debió anotar la cura"
+    assert watch.heal_log[0]["senal"] == "ratio", watch.heal_log
+    assert watch.heal_log[0]["recaida_min"] is None, watch.heal_log
+    assert coordinator.audit_snapshot()["curaciones"]["con_recaida_24h"] == 0
+
+    await _desmontar(hass, velador)
+
+
+async def test_volver_a_caer_pasadas_24_horas_no_es_recaida(
+    hass: HomeAssistant, integracion, monkeypatch, freezer
+) -> None:
+    """La ventana es de 24 h: una caída a las 25 h es otra historia."""
+    velador, otro, ids, reloads = await _montar(
+        hass,
+        integracion,
+        monkeypatch,
+        lambda ids: {"canary_entities": [ids[0]], "canary_minutes": 5},
+    )
+    coordinator = velador.runtime_data
+
+    hass.states.async_set(ids[0], "unavailable")
+    await _avanzar(hass, freezer, 90)
+    assert reloads, "el canario debió pedir un reload"
+    hass.states.async_set(ids[0], "on")
+    await _avanzar(hass, freezer, 10)
+    watch = coordinator._watch[otro.entry_id]
+    assert len(watch.heal_log) == 1, watch.heal_log
+
+    await _avanzar(hass, freezer, 25 * 60)
+    antes = len(reloads)
+    hass.states.async_set(ids[0], "unavailable")
+    await _avanzar(hass, freezer, 90)
+    assert len(reloads) > antes, "la escalera debió recargar otra vez"
+    assert watch.heal_log[0]["recaida_min"] is None, watch.heal_log
+    assert coordinator.audit_snapshot()["curaciones"]["con_recaida_24h"] == 0
+
+    await _desmontar(hass, velador)

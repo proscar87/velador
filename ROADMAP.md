@@ -183,8 +183,14 @@ congelado que recaía a las 2 horas (y que la escalera volvía a recargar) conta
 «sostenida»: entraba en `curaciones_registradas` y nunca en `con_recaida_24h`, así que el
 cociente salía mejor de lo que es. Ahora la recaída se anota igual cuando la señal que
 cae es un canario o un congelado, con la misma ventana de 24 h y solo la primera vez.
+Cuenta solo si la señal cayó después de la cura (el canario, por `last_changed`; el
+congelado, al cumplir su `stale_minutes` sin reportar): una que ya estaba caída al anotar
+la cura —un canario hermano que no volvió, o el canario que siguió muerto en una cura por
+ratio— no es recaída, y contarla cambiaba el sesgo de signo en vez de quitarlo.
 
 - [x] Prueba en `tests/test_recaidas.py` (canario y congelado), que falla sin el arreglo.
+- [x] Pruebas de lo que no es recaída: canario hermano muerto desde antes, cura por ratio
+  con el canario sin volver, y caída pasadas las 24 h.
 - Pendiente de decidir: si sale como 0.13.1 y cuándo. Lo que ya está escrito en el
   `heal_log` de la casa de origen no se corrige hacia atrás: las curas por canario o
   congelado anteriores al arreglo siguen marcadas sin recaída.

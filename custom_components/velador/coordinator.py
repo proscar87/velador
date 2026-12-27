@@ -886,9 +886,18 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
             await self._maybe_heal(config_entry, watch, info)
 
     async def _heal_owner(
-        self, entry_id: str | None, data: VeladorData, wan_down: bool, info: dict
+        self,
+        entry_id: str | None,
+        data: VeladorData,
+        wan_down: bool,
+        info: dict,
+        caida: datetime,
     ) -> None:
-        """Escalera de curación para el entry dueño de una entidad (canario/stale)."""
+        """Escalera de curación para el entry dueño de una entidad (canario/stale).
+
+        `caida` es el momento en que la señal cayó, no el del escaneo: es lo que
+        decide si hay recaída.
+        """
         if not entry_id:
             return
         config_entry = self.hass.config_entries.async_get_entry(entry_id)
@@ -904,10 +913,13 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         # La señal volvió a caer: si fue dentro de las 24 h de su última cura,
         # es una recaída igual que la del ratio. Sin esto, las curas por canario
         # o congelado contaban en `curaciones_registradas` y nunca en
-        # `con_recaida_24h`. Solo anota la primera, así que repetirlo en cada
-        # escaneo no cambia nada.
+        # `con_recaida_24h`. Se mide desde `caida` y no desde ahora: una señal
+        # que ya estaba caída cuando se anotó la cura (un canario hermano, o el
+        # que no volvió en una cura por ratio) da tiempo negativo y
+        # `_registrar_recaida` la ignora. Solo anota la primera, así que
+        # repetirlo en cada escaneo no cambia nada.
         if (watch := self._watch.get(entry_id)) is not None:
-            self._registrar_recaida(watch, dt_util.utcnow())
+            self._registrar_recaida(watch, caida)
         if not self._opt(CONF_AUTO_HEAL, DEFAULT_AUTO_HEAL):
             return
         watch = self._watch.setdefault(entry_id, WatchState())
@@ -955,6 +967,7 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
                     "canario": entity_id,
                     "muerto_min": int((now - state.last_changed).total_seconds() // 60),
                 },
+                caida=state.last_changed,
             )
 
     async def _scan_stale(self, data: VeladorData, wan_down: bool) -> None:
@@ -994,7 +1007,12 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
             data.stale.append(info)
             reg = er.async_get(self.hass).entities.get(entity_id)
             await self._heal_owner(
-                reg.config_entry_id if reg else None, data, wan_down, {"stale": entity_id}
+                reg.config_entry_id if reg else None,
+                data,
+                wan_down,
+                {"stale": entity_id},
+                # Se volvió congelado al cumplir max_age sin reportar, no antes.
+                caida=reported + max_age,
             )
             if entity_id not in self._stale_active:
                 self._stale_active.add(entity_id)
