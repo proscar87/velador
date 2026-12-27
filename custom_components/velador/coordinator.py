@@ -732,7 +732,12 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
                     if item[0].entry_id not in self._storm_pending
                 ]
                 self._storm_pending.update(entry.entry_id for entry, _, _ in queue)
-                self.hass.async_create_task(self._heal_sequential(queue))
+                # Atada a la entry: HA la cancela al descargar. Con 30 s entre
+                # reloads la cola vive minutos, y suelta sobrevivía a un cambio
+                # de opciones con el coordinator viejo recargando por su cuenta.
+                self.entry.async_create_background_task(
+                    self.hass, self._heal_sequential(queue), "velador_cola_tormenta"
+                )
             else:
                 for heal_entry, heal_watch, heal_info in heal_queue:
                     await self._maybe_heal(heal_entry, heal_watch, heal_info)

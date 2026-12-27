@@ -99,3 +99,52 @@ async def test_escaneo_respeta_la_cola_de_tormenta(
         continuar.set()
         await hass.async_block_till_done()
     assert reloads.await_count == 6
+
+
+async def test_descargar_corta_la_cola_de_tormenta(
+    hass: HomeAssistant, opciones: dict, integracion, monkeypatch
+) -> None:
+    """La cola de tormenta muere con su coordinator.
+
+    Los reloads van espaciados 30 s: con seis entries la cola vive minutos. Si
+    sobrevive a la descarga (un cambio de opciones recarga la entry), el
+    coordinator viejo sigue recargando integraciones con su copia de la
+    escalera mientras el nuevo lleva la suya.
+    """
+    entry = MockConfigEntry(domain=DOMAIN, title="Velador", options=opciones)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = entry.runtime_data
+    esperando = asyncio.Event()
+    continuar = asyncio.Event()
+
+    async def esperar(segundos):
+        esperando.set()
+        await continuar.wait()
+
+    monkeypatch.setattr(modulo, "asyncio", SimpleNamespace(sleep=esperar))
+    real_reload = hass.config_entries.async_reload
+    reloads: list[str] = []
+
+    async def _reload(entry_id: str) -> bool:
+        if entry_id == entry.entry_id:
+            return await real_reload(entry_id)
+        reloads.append(entry_id)
+        return True
+
+    monkeypatch.setattr(hass.config_entries, "async_reload", _reload)
+    for i in range(6):
+        _, ids = await integracion(dominio=f"hub_{i}", n=5)
+        for entity_id in ids:
+            hass.states.async_set(entity_id, "unavailable")
+
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    await asyncio.wait_for(esperando.wait(), timeout=2)
+    assert len(reloads) == 1
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    continuar.set()
+    await hass.async_block_till_done()
+    assert len(reloads) == 1, "la cola siguió recargando tras descargar la entry"
