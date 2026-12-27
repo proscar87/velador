@@ -102,6 +102,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 _RESTART_PENDING = f"{DOMAIN}_restart_pending"
+# Las que ya no existían en la primera comparación: esas no se podan, porque su
+# ausencia es justo lo que el aviso reporta.
+_RESTART_AUSENTES = f"{DOMAIN}_restart_ausentes"
 
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.state"
@@ -1181,6 +1184,15 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
             pendientes = self.hass.data[_RESTART_PENDING]
             if pendientes:
                 pendientes.difference_update(sanos, ignorados)
+                # Borrada o deshabilitada después del arranque: nunca volverá
+                # sana, y sin esto el Repair duraba hasta el siguiente reinicio.
+                ausentes = self.hass.data.get(_RESTART_AUSENTES, set())
+                for entry_id in list(pendientes):
+                    config_entry = self.hass.config_entries.async_get_entry(entry_id)
+                    if (
+                        config_entry is None and entry_id not in ausentes
+                    ) or (config_entry is not None and config_entry.disabled_by):
+                        pendientes.discard(entry_id)
                 if not pendientes:
                     ir.async_delete_issue(self.hass, DOMAIN, "restart_diff")
             return
@@ -1188,6 +1200,11 @@ class VeladorCoordinator(DataUpdateCoordinator[VeladorData]):
         antes = previo.get("entries") or {}
         pendientes = set(antes).difference(sanos, ignorados)
         self.hass.data[_RESTART_PENDING] = pendientes
+        self.hass.data[_RESTART_AUSENTES] = {
+            entry_id
+            for entry_id in pendientes
+            if self.hass.config_entries.async_get_entry(entry_id) is None
+        }
         if not pendientes:
             return
 

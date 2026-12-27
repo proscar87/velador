@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
@@ -168,6 +169,57 @@ async def test_diff_se_cierra_al_volver(
         hass.states.async_set(entity_id, "on")
     await coordinator.async_refresh()
     assert issues.async_get_issue(DOMAIN, "restart_diff") is None
+
+
+@pytest.mark.parametrize("opciones", [{"grace_minutes": 15}])
+@pytest.mark.parametrize("salida", ["borrar", "deshabilitar"])
+async def test_diff_se_cierra_si_la_quitan_a_mano(
+    hass: HomeAssistant, velador, integracion, freezer, salida
+) -> None:
+    """Faltaba al arrancar y en vez de arreglarla la quitan: el aviso se cierra.
+
+    Borrarla o deshabilitarla es decir «ya no la quiero»; nunca va a volver
+    sana, y el Repair se quedaba hasta el siguiente reinicio.
+    """
+    otro, ids = await integracion(n=5)
+    coordinator = velador.runtime_data
+    coordinator._snapshot = {"entries": {otro.entry_id: otro.title}}
+    for entity_id in ids:
+        hass.states.async_set(entity_id, "unavailable")
+    freezer.tick(timedelta(minutes=16))
+    await coordinator.async_refresh()
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, "restart_diff") is not None
+
+    if salida == "borrar":
+        await hass.config_entries.async_remove(otro.entry_id)
+    else:
+        # A mano y no con `async_set_disabled_by`: ese recarga la entry, y la
+        # integración de prueba no tiene un setup de verdad que recargar.
+        object.__setattr__(otro, "disabled_by", ConfigEntryDisabler.USER)
+        otro.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    await hass.async_block_till_done()
+    await coordinator.async_refresh()
+    assert issues.async_get_issue(DOMAIN, "restart_diff") is None
+
+
+@pytest.mark.parametrize("opciones", [{"grace_minutes": 15}])
+async def test_diff_de_una_que_ya_no_existia_al_arrancar_sigue_abierto(
+    hass: HomeAssistant, velador, freezer
+) -> None:
+    """Lo que no cambia: si ya no existía al arrancar, ese es el aviso.
+
+    Podarla en el escaneo siguiente dejaría el Repair vivo cinco minutos.
+    """
+    coordinator = velador.runtime_data
+    coordinator._snapshot = {"entries": {"desaparecida": "Hub viejo"}}
+    freezer.tick(timedelta(minutes=16))
+    await coordinator.async_refresh()
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, "restart_diff") is not None
+
+    await coordinator.async_refresh()
+    assert issues.async_get_issue(DOMAIN, "restart_diff") is not None
 
 
 async def test_wan_usa_selector_de_entidad(hass: HomeAssistant, velador) -> None:
