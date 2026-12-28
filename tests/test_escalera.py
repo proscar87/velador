@@ -497,3 +497,87 @@ async def test_la_wan_que_vuelve_si_libera_el_backoff_de_un_zombie(
     assert caso["reloads"] == [10, 20], caso["reloads"]
 
     await bajar(hass, freezer, caso["entry"])
+
+
+async def test_recargas_por_canario_no_cuentan_como_olas(
+    hass: HomeAssistant, vigilar, freezer
+) -> None:
+    """Al descargar el entry, HA deja las entidades sanas como restauradas."""
+    caso = await vigilar(CANARIO)
+    registry = er.async_get(hass)
+
+    def recargar():
+        for entity_id in caso["ids"][1:]:
+            registry.entities[entity_id].write_unavailable_state(hass)
+            hass.states.async_set(entity_id, "on")
+
+    caso["tras_reload"] = recargar
+    hass.states.async_set(caso["ids"][0], "unavailable")
+    await hass.async_block_till_done()
+    await avanzar(hass, freezer, 180)
+    entry_id = caso["otro"].entry_id
+    try:
+        assert len(caso["reloads"]) == 3
+        assert not caso["entry"].runtime_data._waves.get(entry_id)
+        assert ir.async_get(hass).async_get_issue(DOMAIN, f"waves_{entry_id}") is None
+    finally:
+        await bajar(hass, freezer, caso["entry"])
+
+
+async def test_canario_incurable_visible_y_curable(
+    hass: HomeAssistant, vigilar, freezer
+) -> None:
+    """Con 9 de 10 vivas el canario sigue contando para el panel y heal."""
+    caso = await vigilar(CANARIO)
+    canario = caso["ids"][0]
+    eventos = []
+    hass.bus.async_listen(EVENT_INCURABLE, lambda ev: eventos.append(ev.data))
+    hass.states.async_set(canario, "unavailable")
+    await hass.async_block_till_done()
+    try:
+        await avanzar(hass, freezer, 240)
+        assert len(eventos) == 1
+        sensor = hass.states.get("sensor.velador_zombies")
+        assert sensor.state == "1"
+        assert hass.states.is_state("binary_sensor.velador_problem", "on")
+        (info,) = sensor.attributes["incurables"]
+        assert info["entry_id"] == caso["otro"].entry_id
+        assert info["senal"] == f"canario:{canario}"
+        assert info["reload_attempts"] == eventos[0]["reload_attempts"] == 3
+        assert eventos[0]["dead"] == 1
+        assert eventos[0]["total"] == 10
+
+        respuesta = await hass.services.async_call(
+            DOMAIN, "heal", {}, blocking=True, return_response=True
+        )
+        await hass.async_block_till_done()
+        assert respuesta == {"healed": ["Hub"]}
+        assert len(caso["reloads"]) == 4
+    finally:
+        await bajar(hass, freezer, caso["entry"])
+
+
+async def test_wan_ausente_no_congela_la_nube(
+    hass: HomeAssistant, vigilar, freezer, caplog
+) -> None:
+    """Una WAN en off pausa el juicio. Si se borra, hay que avisar y seguir."""
+    hass.states.async_set(WAN, "off")
+    caso = await vigilar({"wan_entity": WAN})
+    coordinator = caso["entry"].runtime_data
+    coordinator._iot_class[caso["otro"].domain] = "cloud_polling"
+    for entity_id in caso["ids"]:
+        hass.states.async_set(entity_id, "unavailable")
+    await hass.async_block_till_done()
+    try:
+        await avanzar(hass, freezer, 15)
+        assert not caso["reloads"]
+        assert not coordinator.data.zombies
+
+        hass.states.async_remove(WAN)
+        await avanzar(hass, freezer, 20)
+        assert len(caso["reloads"]) == 1
+        assert coordinator.data.zombies[0]["entry_id"] == caso["otro"].entry_id
+        avisos = [m for m in caplog.messages if WAN in m and "no existe" in m]
+        assert len(avisos) == 1
+    finally:
+        await bajar(hass, freezer, caso["entry"])
