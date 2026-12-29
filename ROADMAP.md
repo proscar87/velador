@@ -176,7 +176,7 @@ justificaba. Arreglados en 0.13.0, cada uno con su prueba que falla contra 0.12.
 `curaciones_registradas` contra `con_recaida_24h`, y si el incurable de 108 intentos
 desaparece de los Repairs tras actualizar.
 
-**Antes de leer esa evidencia (23-dic-2026, sin versión asignada todavía):** la medida
+**Antes de leer esa evidencia (23-dic-2026, sale en 0.13.1):** la medida
 estaba sesgada. `heal_log` anota las curas de las tres señales, pero la recaída solo se
 anotaba cuando el entry volvía a caer por ratio. Una cura pedida por un canario o un
 congelado que recaía a las 2 horas (y que la escalera volvía a recargar) contaba como
@@ -191,7 +191,7 @@ ratio— no es recaída, y contarla cambiaba el sesgo de signo en vez de quitarl
 - [x] Prueba en `tests/test_recaidas.py` (canario y congelado), que falla sin el arreglo.
 - [x] Pruebas de lo que no es recaída: canario hermano muerto desde antes, cura por ratio
   con el canario sin volver, y caída pasadas las 24 h.
-- Pendiente de decidir: si sale como 0.13.1 y cuándo. Lo que ya está escrito en el
+- [x] Sale en 0.13.1 (2026-12-28). Lo que ya está escrito en el
   `heal_log` de la casa de origen no se corrige hacia atrás: las curas por canario o
   congelado anteriores al arreglo siguen marcadas sin recaída.
 

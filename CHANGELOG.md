@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.13.1 — 2026-12-28
+
+Arreglos, sin funciones nuevas. Cada uno trae una prueba que falla contra 0.13.0.
+
+- **La recaída de una cura por canario o congelado ya se anota.** `heal_log` registraba
+  las curas de las tres señales, pero la recaída sólo se anotaba cuando el entry volvía a
+  caer por ratio: una cura por canario o congelado que recaía a las 2 horas contaba como
+  sostenida, y el cociente `con_recaida_24h` / `curaciones_registradas` salía más
+  optimista de lo real. Una señal que ya estaba caída al anotar la cura no cuenta como
+  recaída. Lo ya escrito en el `heal_log` no se corrige hacia atrás: para leer la
+  evidencia, usa sólo las curas posteriores a esta versión.
+- **El modo tormenta ya no recarga de golpe la cola.** Un escaneo que caía durante la
+  curación escalonada adelantaba todo lo que seguía en la cola (6 recargas en vez de 1).
+- **Las recargas del propio Velador ya no cuentan como olas.** Los `unavailable` que Home
+  Assistant escribe al descargar entidades (`restored=True`) levantaban el Repair de
+  «esto es físico».
+- **Un incurable por canario o congelado ya sale en los sensores** (`incurables`) y
+  `velador.heal` sin `entry_id` ya no lo salta. El evento trae `dead`, `total` y
+  `reload_attempts`.
+- **Cambiar opciones ya no simula un reinicio.** El Repair «tras el arranque no
+  volvieron» salía sin que Home Assistant hubiera reiniciado; ahora la comparación va
+  atada al arranque y el Repair se cierra cuando las integraciones vuelven.
+- **Una entidad WAN que no existe ya no congela la vigilancia de la nube.** Contaba como
+  «sin internet» para siempre; ahora se avisa en el log. La opción usa un selector de
+  entidades.
+- **La cola de reinicios se detiene al descargar Velador**, y el aviso de reparación se
+  cierra si se borra o deshabilita la integración afectada.
+
 ## 0.13.0 — 2026-12-02
 
 Sale de la misma lectura de la casa de origen que 0.12.0: lo que quedó sin explicar.
